@@ -1,0 +1,48 @@
+{
+  "name": "dsh-api-hub",
+  "version": "0.2.4",
+  "private": true,
+  "description": "AI-managed catalog of connected API providers and token-plan priorities for the Harness Web UI",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "profiles.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ddyyxx-jpg/Craneus_Main_and_Subagent_manager.git"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "api-hub",
+    "model-profiles"
+  ]
+}

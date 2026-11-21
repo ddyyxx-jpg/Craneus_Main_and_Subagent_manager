@@ -1,0 +1,5 @@
+# API Hub bundle layer: one Host row that also loads the Web client half.
+- insert:
+    - id: api-hub
+      name: 'dsh-api-hub'
+      config: {}
