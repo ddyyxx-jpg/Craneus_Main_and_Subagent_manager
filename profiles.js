@@ -8,8 +8,8 @@
  * main chain and lets delegated subagents use the profile's sub chain.
  *
  * Failover happens inside `ProfileRouterAdapter.stream()`: each candidate is
- * tried in order and we only fall through when nothing has been emitted yet, so
- * a provider outage swaps models without duplicating output.
+ * tried in order, with failover limited to failures before any content reaches
+ * the consumer.
  */
 
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
@@ -125,35 +125,42 @@ export function profileSummary(profile) {
 const stripSub = (model) => (model.endsWith(SUB_SUFFIX) ? model.slice(0, -SUB_SUFFIX.length) : model)
 
 /**
- * Await one iterator step, rejecting when the route stays silent for `ms`.
- *
- * A provider can accept a request and then never stream a chunk; without this
- * guard the outer turn would wait forever with no output and no error. The
- * rejection carries `code === 'API_HUB_ROUTE_STALLED'` so the chain can fail
- * over to the next model in the profile.
+ * Await a chunk while honoring request cancellation and the optional timeout.
  */
-function nextWithTimeout(iterator, ms) {
+function nextChunk(iterator, signal) {
+  signal?.throwIfAborted()
+  if (signal == null && STALL_TIMEOUT_MS === 0) return iterator.next()
+
   let timer
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      const error = new Error(`api-hub: model route stayed silent for ${Math.round(ms / 1000)}s`)
-      error.code = 'API_HUB_ROUTE_STALLED'
-      reject(error)
-    }, ms)
+  let onAbort
+  const interrupt = new Promise((_, reject) => {
+    if (signal != null) {
+      onAbort = () => reject(signal.reason)
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+    if (STALL_TIMEOUT_MS > 0) {
+      timer = setTimeout(() => {
+        const error = new Error(`api-hub: model route stayed silent for ${Math.round(STALL_TIMEOUT_MS / 1000)}s`)
+        error.code = 'API_HUB_ROUTE_STALLED'
+        reject(error)
+      }, STALL_TIMEOUT_MS)
+    }
   })
-  const step = Promise.resolve(iterator.next())
-  // The race may already be lost when the step settles later; keep that
-  // rejection from surfacing as an unhandled promise rejection.
-  step.catch(() => {})
-  return Promise.race([step, timeout]).finally(() => clearTimeout(timer))
+  const step = Promise.resolve().then(() => {
+    signal?.throwIfAborted()
+    return iterator.next()
+  })
+  return Promise.race([step, interrupt]).finally(() => {
+    clearTimeout(timer)
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
+  })
 }
 
 /**
  * One adapter instance serving the synthetic `apihub` route.
  *
- * It never touches the network itself: every model call is delegated to
- * `llm.stream()` with the chain candidate's route, so provider-specific wire
- * behaviour (pi-ai, DeepSeek account, ...) stays with the real adapters.
+ * Each model call is delegated to the candidate's registered adapter or to
+ * `llm.stream()` so provider-specific wire behavior stays with the real adapters.
  */
 export class ProfileRouterAdapter extends LlmAdapter {
   constructor(ctx, store) {
@@ -208,6 +215,7 @@ export class ProfileRouterAdapter extends LlmAdapter {
       }
     }
     if (profile === undefined) return null
+    if (profile.enabled === false) throw new Error(`api-hub: model profile "${profile.id}" is disabled`)
     const { main, sub } = profileChains(profile)
     const useSub = options.sub === true || suffixSub
     const chain = useSub ? sub : main
@@ -248,11 +256,9 @@ export class ProfileRouterAdapter extends LlmAdapter {
   /**
    * Fan the request out over the profile chain.
    *
-   * Retry policy: a candidate may only be abandoned while the consumer has seen
-   * no content at all (text / reasoning / tool-call deltas). Usage chunks are
-   * buffered until a candidate finishes, so a failed attempt never inflates the
-   * token meter. When every candidate fails the last error is rethrown and the
-   * runtime normalizes it into a terminal `error` finish for the consumer.
+   * Retry failures before content, unless the request was cancelled. Buffer
+   * leading block markers until content or a successful finish commits the
+   * route, and only forward usage on a successful finish.
    */
   async *stream(options) {
     const resolved = this.resolveChain(options.model, { sub: this.isSubagentSession(options.sessionId) })
@@ -264,17 +270,20 @@ export class ProfileRouterAdapter extends LlmAdapter {
     const { chain } = resolved
     if (chain.length === 0) throw new Error('api-hub: this profile has no usable model route')
 
-    let lastError = null
+    const signal = options.signal
     for (let index = 0; index < chain.length; index += 1) {
+      signal?.throwIfAborted()
       const candidate = chain[index]
+      const hasFallback = index < chain.length - 1
       const rewritten = { ...options, provider: candidate.provider, model: candidate.model }
       if (candidate.reasoningEffort === undefined) delete rewritten.reasoningEffort
       else rewritten.reasoningEffort = candidate.reasoningEffort
 
       if (DEBUG) console.log('[api-hub-route]', options.model, this.isSubagentSession(options.sessionId) ? 'sub' : 'main', '->', candidate.provider + '/' + candidate.model)
       let emitted = false
-      const buffered = []
-      let finished = null
+      const leadingBlocks = []
+      const usage = []
+      let finished
       // Dispatch the target adapter directly instead of re-entering
       // llm.stream(): the runtime's waterfall replays session middleware
       // (checkpoint flush, title) for a call that is only an inner hop of the
@@ -284,78 +293,84 @@ export class ProfileRouterAdapter extends LlmAdapter {
       // (any earlier turn served by another provider). Forwarding those blobs
       // to the target adapter makes it re-encode megabytes of foreign state,
       // which shows up as a request that is accepted and then never streams.
-      let payload = rewritten
-      let inner = null
+      let iterator
       try {
-        const registration = llm.registration(candidate.provider)
-        const adapter = registration?.adapter
-        if (typeof llm.forAdapter === 'function') {
-          try {
-            payload = llm.forAdapter(payload, adapter)
-          } catch {
-            payload = rewritten
-          }
-        }
-        if (adapter !== undefined && typeof adapter.stream === 'function') inner = adapter.stream(payload)
-      } catch {}
-      if (inner === null) inner = llm.stream(payload)
-      const iterator = inner[Symbol.asyncIterator]()
-      try {
+        let adapter
+        let payload = rewritten
+        try {
+          adapter = llm.registration(candidate.provider)?.adapter
+          if (typeof llm.forAdapter === 'function') payload = llm.forAdapter(rewritten, adapter)
+        } catch {}
+        signal?.throwIfAborted()
+        const inner = typeof adapter?.stream === 'function' ? adapter.stream(payload) : llm.stream(payload)
+        iterator = inner[Symbol.asyncIterator]()
+
         while (true) {
-          if (options.signal?.aborted === true) throw options.signal.reason ?? new Error('api-hub: request aborted')
-          const step = STALL_TIMEOUT_MS > 0 ? await nextWithTimeout(iterator, STALL_TIMEOUT_MS) : await iterator.next()
-          if (step.done === true) break
+          const step = await nextChunk(iterator, signal)
+          signal?.throwIfAborted()
+          if (step.done === true) throw new Error('api-hub: model route ended without a finish chunk')
           const chunk = step.value
           if (chunk.type === 'usage') {
-            buffered.push(chunk)
+            usage.push(chunk)
             continue
           }
           if (chunk.type === 'finish') {
             finished = chunk
             break
           }
-          if (chunk.type !== 'block-start' && chunk.type !== 'block-end') emitted = true
+          if (!emitted) {
+            // A DSH adapter can send a complete block without streaming deltas.
+            const emptyEnd = chunk.type === 'block-end' && (chunk.block == null ||
+              (['text', 'reasoning'].includes(chunk.block.type) && !chunk.block.text))
+            if (chunk.type === 'block-start' || emptyEnd ||
+                (['text-delta', 'reasoning-delta'].includes(chunk.type) && !chunk.text)) {
+              leadingBlocks.push(chunk)
+              continue
+            }
+            emitted = true
+            for (const marker of leadingBlocks) {
+              signal?.throwIfAborted()
+              yield marker
+            }
+            leadingBlocks.length = 0
+          }
+          signal?.throwIfAborted()
           yield chunk
         }
       } catch (error) {
-        lastError = error
+        signal?.throwIfAborted()
         const stalled = error?.code === 'API_HUB_ROUTE_STALLED'
         if (DEBUG || stalled) {
           const line = '[api-hub-fail] ' + candidate.provider + '/' + candidate.model + ' ' + String((error && error.message) || error).slice(0, 300)
           if (typeof this.ctx?.logger?.warn === 'function') this.ctx.logger.warn(line)
           else console.log(line)
         }
-        if (emitted || index === chain.length - 1) throw error
+        if (emitted || !hasFallback || error?.name === 'AbortError') throw error
         continue
       } finally {
         // Cancelling a route must never block failover: an adapter stuck in a
         // network read cannot be interrupted synchronously, so hand the cancel
         // off and keep the chain moving instead of awaiting it here.
         Promise.resolve()
-          .then(() => iterator.return?.())
+          .then(() => iterator?.return?.())
           .catch(() => {})
       }
 
-      const failed = finished !== null && finished.reason.kind === 'error'
-      if (failed && !emitted && index < chain.length - 1) {
-        lastError = finished.reason.failure ?? lastError
-        if (DEBUG) console.log('[api-hub-fail]', candidate.provider + '/' + candidate.model, String((lastError && lastError.message) || lastError).slice(0, 300))
-        continue
+      if (finished.reason.kind === 'error') {
+        const failure = finished.reason.failure
+        if (!emitted && hasFallback && failure?.name !== 'AbortError') {
+          if (DEBUG) console.log('[api-hub-fail]', candidate.provider + '/' + candidate.model, String(failure?.message ?? failure).slice(0, 300))
+          continue
+        }
+      } else if (finished.reason.kind !== 'aborted') {
+        for (const chunk of [...leadingBlocks, ...usage]) {
+          signal?.throwIfAborted()
+          yield chunk
+        }
       }
-      if (failed) {
-        // A failed attempt must not inflate the token meter.
-        yield finished
-        return
-      }
-      for (const chunk of buffered) yield chunk
-      if (finished !== null) {
-        yield finished
-        return
-      }
+      signal?.throwIfAborted()
+      yield finished
       return
     }
-    throw lastError instanceof Error
-      ? lastError
-      : new Error('api-hub: every model route in this profile failed')
   }
 }

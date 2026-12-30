@@ -1,9 +1,14 @@
 {
   "name": "dsh-api-hub",
-  "version": "0.2.6",
+  "version": "0.2.7",
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check index.js && node --check profiles.js && node --check client.js && node --test && npm pack --dry-run --ignore-scripts"
+  },
   "description": "AI-managed catalog of connected API providers and token-plan priorities for the Harness Web UI",
   "icon": "./icon.svg",
-  "author": "ddyyxx-jpg",
+  "author": "Craneus",
+  "license": "MIT",
   "homepage": "https://github.com/ddyyxx-jpg/Craneus_Main_and_Subagent_manager#readme",
   "type": "module",
   "main": "./index.js",

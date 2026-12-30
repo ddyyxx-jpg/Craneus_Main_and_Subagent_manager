@@ -354,33 +354,27 @@ class Store {
 
   recommendation() {
     const providers = this.orderedProviders().filter((provider) => provider.enabled)
-    if (providers.length === 0) return null
     for (const provider of providers) {
       const plan = this.activePlanFor(provider.id)
       if (plan !== null || this.plansFor(provider.id).length === 0) {
+        const remaining = plan === null ? null : planRemaining(plan)
         return {
           providerId: provider.id,
           providerName: provider.name,
           planId: plan === null ? null : plan.id,
           planName: plan === null ? null : plan.name,
-          remaining: plan === null ? null : planRemaining(plan),
+          remaining,
           reasonCode: plan === null ? 'no_plan' : 'plan_has_remaining',
           reason:
             plan === null
               ? 'highest-priority enabled provider that still has no quota plan'
-              : 'highest-priority provider with quota left on its active plan',
+              : remaining === null
+                ? 'highest-priority provider with an active unlimited plan'
+                : 'highest-priority provider with quota left on its active plan',
         }
       }
     }
-    return {
-      providerId: providers[0].id,
-      providerName: providers[0].name,
-      planId: null,
-      planName: null,
-      remaining: null,
-      reasonCode: 'all_exhausted',
-      reason: 'all plans exhausted; falling back to the highest-priority provider',
-    }
+    return null
   }
 
   providerView(provider) {
@@ -679,11 +673,14 @@ class Store {
     if (providerId === undefined) throw new Error('usageRecord: providerId is required')
     const provider = this.data.providers.find((entry) => entry.id === providerId)
     if (provider === undefined) throw new Error(`usageRecord: unknown provider ${JSON.stringify(providerId)}`)
-    let planId = text(input.planId, 120) ?? null
-    if (planId === null) {
-      const active = this.activePlanFor(providerId)
-      planId = active === null ? null : active.id
-    } else if (!this.data.plans.some((plan) => plan.id === planId)) {
+    const planId = text(input.planId, 120)
+    const plan = planId === undefined
+      ? this.activePlanFor(providerId)
+      : this.data.plans.find((candidate) => candidate.id === planId && candidate.providerId === providerId) ?? null
+    if (planId !== undefined && plan === null) {
+      if (this.data.plans.some((candidate) => candidate.id === planId)) {
+        throw new Error(`usageRecord: plan ${JSON.stringify(planId)} does not belong to provider ${JSON.stringify(providerId)}`)
+      }
       throw new Error(`usageRecord: unknown plan ${JSON.stringify(planId)}`)
     }
     const inputTokens = int(input.inputTokens, 0)
@@ -693,7 +690,7 @@ class Store {
       id: `${nowIso()}-${Math.random().toString(36).slice(2, 8)}`,
       at: text(input.at, 40) ?? nowIso(),
       providerId,
-      planId,
+      planId: plan?.id ?? null,
       model: text(input.model, 120) ?? '',
       inputTokens,
       outputTokens,
@@ -704,19 +701,16 @@ class Store {
     if (this.data.usage.length > USAGE_LIMIT) {
       this.data.usage = this.data.usage.slice(this.data.usage.length - USAGE_LIMIT)
     }
-    if (planId !== null) {
-      const plan = this.data.plans.find((candidate) => candidate.id === planId)
-      if (plan !== undefined) {
-        if (plan.unit === 'tokens') plan.used += inputTokens + outputTokens
-        else if (plan.unit === 'usd') plan.used = Math.round((plan.used + cost) * 1e6) / 1e6
-        else plan.used += 1
-        plan.updatedAt = nowIso()
-      }
+    if (plan !== null) {
+      if (plan.unit === 'tokens') plan.used += inputTokens + outputTokens
+      else if (plan.unit === 'usd') plan.used = Math.round((plan.used + cost) * 1e6) / 1e6
+      else plan.used += 1
+      plan.updatedAt = nowIso()
     }
     this.commit()
     return {
       entry,
-      plan: planId === null ? null : this.planView(this.data.plans.find((plan) => plan.id === planId)),
+      plan: plan === null ? null : this.planView(plan),
     }
   }
 
@@ -978,9 +972,11 @@ function registerTools(ctx, store) {
               policy: snapshot.settings.policy,
               note: snapshot.settings.note,
               rule:
-                'Choose in ascending provider priority; skip disabled providers and plans whose remaining quota is 0 ' +
-                'or whose resetAt has passed; inside one provider choose the plan with the lowest priority number ' +
-                'that still has quota. Record every real call with api_hub_usage_record so quotas stay accurate.',
+                'Skip disabled providers. An enabled provider is eligible if it has no configured plans or has ' +
+                'an enabled plan with quota remaining or unlimited quota (quota=0). The recommendation uses ' +
+                'ascending provider and plan priority among eligible options. When recommendation is null, ' +
+                'no provider is eligible. Record actual calls with api_hub_usage_record and only specify a ' +
+                'planId that belongs to the provider that served the call.',
             },
           }
         } catch (error) {
@@ -1275,11 +1271,11 @@ function registerTools(ctx, store) {
     defineTool({
       name: 'api_hub_usage_record',
       description:
-        'Record one real API call in the API Hub. Without planId the active plan of the provider is chosen ' +
-        'automatically; the plan’s used counter is increased in its own unit.',
+        'Record one real API call in the API Hub. Without planId, the provider’s active plan is chosen ' +
+        'automatically when available. The matched plan’s used counter is increased in its own unit.',
       parameters: {
         providerId: { type: 'string', required: true, description: 'Provider id that served the call.' },
-        planId: { type: 'string', description: 'Optional plan id; omit to auto-resolve the active plan.' },
+        planId: { type: 'string', description: 'Optional plan id belonging to providerId. Omit to use its active plan when available.' },
         model: { type: 'string', description: 'Model id used for the call.' },
         inputTokens: { type: 'integer', description: 'Prompt/input tokens consumed.' },
         outputTokens: { type: 'integer', description: 'Completion/output tokens produced.' },
@@ -1425,7 +1421,7 @@ function registerProfilePrompt(ctx, store) {
               const effective = state == null ? null : (state.pending ?? state.lastUsed)
               if (effective == null || effective.provider !== PROFILE_PROVIDER) return ''
               const profile = store.profile(effective.model)
-              if (profile == null) return ''
+              if (!profile?.enabled) return ''
               return profilePromptText(profile)
             } catch {
               return ''
