@@ -36,6 +36,8 @@
         "zh": "左侧栏面板 + AI 工具，统一管理已接入的模型 API 与 token 套餐；可定义「模型套餐」（主模型 + 子 agent 模型及降级链），并直接出现在每个对话的模型选择器里。"
       },
       "author": "ddyyxx-jpg",
+      "homepage": "https://github.com/ddyyxx-jpg/Craneus_Main_and_Subagent_manager#readme",
+      "icon": "../icon.svg",
       "repository": {
         "url": "https://github.com/ddyyxx-jpg/Craneus_Main_and_Subagent_manager"
       },
@@ -52,12 +54,12 @@
       },
       "versions": [
         {
-          "version": "0.2.5",
-          "publishTimestamp": 1798624479,
+          "version": "0.2.6",
+          "publishTimestamp": 1798624928,
           "source": {
             "type": "git",
             "url": "https://github.com/ddyyxx-jpg/Craneus_Main_and_Subagent_manager",
-            "commit": "f44b2b033500b76574e643cb360c5eaa3ce1ee71"
+            "commit": "e4fe1dd1469cda157a385fe942563fd21fe74678"
           },
           "engines": {
             "dsh": "^0.2.2-rc.5"

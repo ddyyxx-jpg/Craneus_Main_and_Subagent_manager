@@ -52,35 +52,46 @@ Token 套餐额度与使用优先级。既能在网页里手动管理，也能�
 
 ## 安装
 
-本插件是普通 DSH bundle（无第三方依赖，`@deepseek-ai/*` 由 dsh 安装目录解析）：
+本插件是标准 DSH 组合包（无第三方依赖，`@deepseek-ai/*` 由 DSH 安装目录解析）。仓库自带
+标准格式 1 的插件索引 `market/index.json`，可直接作为自定义索引源安装：
+
+1. 打开 DSH Web 的「插件」→「实验性插件」，启用「自定义插件索引」。
+2. 进入「发现」→「添加索引源」，填写：
+
+   ```text
+   https://raw.githubusercontent.com/ddyyxx-jpg/Craneus_Main_and_Subagent_manager/main/market/index.json
+   ```
+
+3. 找到「API 中枢」，确认来源为 Git 仓库后点击安装。
+
+也可以从命令行安装固定提交（提交号可从 `market/index.json` 的 `source.commit` 获取）：
 
 ```bash
-plugin_manager action=install_bundle target="/home/ddyyxx/文档/deepseek-harness/default-workspace/dsh-api-hub"
+dsh plugin --profile web add -w "github:ddyyxx-jpg/Craneus_Main_and_Subagent_manager#<commit>"
 ```
 
-`cordis.patch.yml` 插入一行 `api-hub`，`package.json` 的 `dsh.bundle.patch` /
-`dsh.client` 负责宿主与客户端两半。发布时也可以 `pnpm pack` 后用生成的
-`.tgz` 作为 target 安装。
-
-### 本机当前的特殊安装方式（重要）
-
-正在运行的 3080 进程在插件早期调试阶段缓存过一个**失败**的 ESM 模块
-（旧的工作区路径），而 HMR 只会驱逐 profile 目录内的失败模块，所以此后
-无论重装/换版本/改行名，live 进程都会重放旧错误。绕开办法是给插件换一个
-模块标识（别名），让进程从未见过该 URL：
-
-- `/home/ddyyxx/.dsh/profiles/web/bundles/dsh-api-hub` —— 规范源码副本
-- `/home/ddyyxx/.dsh/profiles/web/bundles/dsh-api-hub-live` —— 别名包
-  （package.json 的 name、client.js 的 `id`/`PKG`、index.js 的 `PKG`、
-  cordis.patch.yml 的 row id/name 全部改写为 `dsh-api-hub-live`）
+或者先用 `pnpm pack` 打包再安装本地 tarball：
 
 ```bash
-bash scripts/sync-live.sh     # 源码 → 两个 profile 目录副本
-# 然后 plugin_manager 对 dsh-api-hub-live 执行一次 disable + enable 触发热重载
+pnpm pack
+dsh plugin --profile web add -w ./dsh-api-hub-0.2.6.tgz
 ```
 
-确认 `~/.dsh/web-server.log` 不再出现 `failed to import` 后，页面左侧栏即出现
-「API 中枢」。重启 DSH 后也可以直接安装规范包（别名仅为绕过当前进程缓存）。
+`package.json` 使用标准 DSH 包字段：`dsh.manifestVersion: 1`、`engines.dsh`
+（需要 DSH `^0.2.2-rc.5`）、`dsh.bundle.patch`、`dsh.client`、顶层 `icon`，并导出
+`./cordis.patch.yml`、`./locale/*.json`、`./icon` 与 `./package.json`。
+`cordis.patch.yml` 插入一行 `api-hub`，由宿主与 Web 客户端两半共同加载。
+
+### 本地开发（可选）
+
+调试本机实时运行时，可以用 `scripts/sync-live.sh` 把源码同步到 profile 的
+`bundles/` 目录（含绕过旧进程 ESM 缓存的 `dsh-api-hub-live` 别名副本）：
+
+```bash
+bash scripts/sync-live.sh
+```
+
+随后在插件管理中对相应 bundle 执行一次 disable + enable，或重启 DSH。
 
 ## 接入自定义 API 服务商（两条线，缺一不可）
 
@@ -156,4 +167,4 @@ records: {}
 | `icon.svg` | 侧栏/插件卡片图标 |
 | `scripts/sync-live.sh` | 本机别名安装的同步脚本 |
 
-版本：0.2.5
+版本：0.2.6
