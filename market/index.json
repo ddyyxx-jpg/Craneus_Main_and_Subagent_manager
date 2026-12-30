@@ -52,12 +52,12 @@
       },
       "versions": [
         {
-          "version": "0.2.4",
-          "publishTimestamp": 1795238217,
+          "version": "0.2.5",
+          "publishTimestamp": 1798624479,
           "source": {
             "type": "git",
             "url": "https://github.com/ddyyxx-jpg/Craneus_Main_and_Subagent_manager",
-            "commit": "5f7c9d513f9b3422db4355356d0ac7e10df08bb7"
+            "commit": "f44b2b033500b76574e643cb360c5eaa3ce1ee71"
           },
           "engines": {
             "dsh": "^0.2.2-rc.5"
