@@ -65,6 +65,12 @@ function int(value, fallback = 0) {
   return Math.max(0, Math.round(num(value, fallback)))
 }
 
+/** Keep fractional precision for money; token/request counters stay integers. */
+function amount(unit, value, fallback = 0) {
+  if (unit === 'usd') return Math.max(0, Math.round(num(value, fallback) * 1e6) / 1e6)
+  return int(value, fallback)
+}
+
 function emptyState() {
   return {
     version: 1,
@@ -113,13 +119,14 @@ function normalizeRawState(raw) {
     const providerId = text(entry.providerId, 120)
     if (planName === undefined || providerId === undefined) continue
     const id = text(entry.id, 120) ?? planName
+    const unit = UNITS.includes(entry.unit) ? entry.unit : 'tokens'
     state.plans.push({
       id,
       name: planName,
       providerId,
-      quota: int(entry.quota, 0),
-      used: int(entry.used, 0),
-      unit: UNITS.includes(entry.unit) ? entry.unit : 'tokens',
+      quota: amount(unit, entry.quota, 0),
+      used: amount(unit, entry.used, 0),
+      unit,
       resetPeriod: RESET_PERIODS.includes(entry.resetPeriod) ? entry.resetPeriod : 'monthly',
       resetAt: text(entry.resetAt, 40) ?? null,
       priority: int(entry.priority, state.plans.length + 1),
@@ -155,10 +162,20 @@ function normalizeRawState(raw) {
 }
 
 function readState() {
+  let raw
   try {
-    const raw = fs.readFileSync(STATE_FILE, 'utf8')
+    raw = fs.readFileSync(STATE_FILE, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return emptyState()
+    throw error
+  }
+  try {
     return normalizeRawState(JSON.parse(raw))
-  } catch {
+  } catch (error) {
+    // Keep the unreadable file so the next commit cannot silently destroy it.
+    const backup = `${STATE_FILE}.corrupt-${Date.now()}.bak`
+    fs.renameSync(STATE_FILE, backup)
+    console.error(`[api-hub] state file is not valid JSON; moved to ${backup}:`, error)
     return emptyState()
   }
 }
@@ -200,7 +217,6 @@ class Store {
 
   commit() {
     this.data.updatedAt = nowIso()
-    this.data.settings.updatedAt = this.data.settings.updatedAt ?? nowIso()
     writeState(this.data)
     this.revision += 1
   }
@@ -231,31 +247,53 @@ class Store {
     return this.profiles().find((profile) => profile.id === id)
   }
 
-  /** Create or update one model profile; returns the stored row. */
+  /** Create or update one model profile; omitted fields keep their stored value. */
   upsertProfile(input) {
     const raw = input !== null && typeof input === 'object' ? input : {}
-    const name = text(raw.name, 120)
-    const main = normalizeRoute(raw.main)
-    if (name === undefined) throw new Error('upsertProfile: name is required')
-    if (main === null) throw new Error('upsertProfile: main.provider and main.model are required')
     const requestedId = text(raw.id, 80)
     const existing = requestedId === undefined ? undefined : this.profile(requestedId)
+    const name = text(raw.name, 120) ?? existing?.name
+    if (name === undefined) throw new Error('upsertProfile: name is required')
+    let main = existing === undefined ? null : existing.main
+    if (raw.main !== undefined) {
+      main = normalizeRoute(raw.main)
+      if (main === null) throw new Error('upsertProfile: main.provider and main.model are required')
+    }
+    if (main === null) throw new Error('upsertProfile: main.provider and main.model are required')
     const used = new Set(this.profiles().map((profile) => profile.id))
     const id = existing === undefined ? uniqueId(requestedId ?? name, used) : existing.id
-    const sub = raw.sub === null ? null : normalizeRoute(raw.sub)
-    if (raw.sub !== null && raw.sub !== undefined && sub === null) {
-      throw new Error('upsertProfile: sub needs both provider and model, or null to reuse the main chain')
+    let sub = existing === undefined ? null : existing.sub
+    if (raw.sub === null) sub = null
+    else if (raw.sub !== undefined) {
+      sub = normalizeRoute(raw.sub)
+      if (sub === null) {
+        throw new Error('upsertProfile: sub needs both provider and model, or null to reuse the main chain')
+      }
     }
+    const mainFallbacks =
+      raw.mainFallbacks === undefined ? (existing?.mainFallbacks ?? []) : normalizeRouteList(raw.mainFallbacks)
+    const subFallbacks =
+      sub === null
+        ? []
+        : raw.subFallbacks === undefined
+          ? (existing?.subFallbacks ?? [])
+          : normalizeRouteList(raw.subFallbacks)
+    const bias =
+      raw.subagentBias === undefined
+        ? (existing?.subagentBias ?? 'normal')
+        : BIAS_MODES.includes(raw.subagentBias)
+          ? raw.subagentBias
+          : 'normal'
     const next = {
       id,
       name,
-      description: text(raw.description, 300) ?? '',
+      description: raw.description === undefined ? (existing?.description ?? '') : text(raw.description, 300) ?? '',
       main,
-      mainFallbacks: normalizeRouteList(raw.mainFallbacks),
+      mainFallbacks,
       sub,
-      subFallbacks: sub === null ? [] : normalizeRouteList(raw.subFallbacks),
-      subagentBias: BIAS_MODES.includes(raw.subagentBias) ? raw.subagentBias : 'normal',
-      enabled: raw.enabled !== false,
+      subFallbacks,
+      subagentBias: bias,
+      enabled: raw.enabled === undefined ? (existing?.enabled ?? true) : raw.enabled !== false,
       updatedAt: nowIso(),
     }
     this.data.profiles =
@@ -535,7 +573,14 @@ class Store {
 
   prioritySet(input) {
     if (!Array.isArray(input?.ids)) throw new Error('prioritySet: ids must be an array of provider ids')
-    const order = input.ids.map((value) => text(value, 120)).filter((value) => value !== undefined)
+    const order = []
+    const seen = new Set()
+    for (const value of input.ids) {
+      const id = text(value, 120)
+      if (id === undefined || seen.has(id)) continue
+      seen.add(id)
+      order.push(id)
+    }
     const known = new Set(this.data.providers.map((provider) => provider.id))
     for (const id of order) {
       if (!known.has(id)) throw new Error(`prioritySet: unknown provider ${JSON.stringify(id)}`)
@@ -563,13 +608,14 @@ class Store {
       if (planName === undefined) throw new Error('planSave: name is required when creating a plan')
       const used = new Set(this.data.plans.map((plan) => plan.id))
       const id = typeof input.id === 'string' && input.id.trim() !== '' ? input.id.trim() : uniqueId(planName, used)
+      const unit = UNITS.includes(input.unit) ? input.unit : 'tokens'
       const plan = {
         id,
         name: planName,
         providerId: provId,
-        quota: int(input.quota, 0),
-        used: int(input.used, 0),
-        unit: UNITS.includes(input.unit) ? input.unit : 'tokens',
+        quota: amount(unit, input.quota, 0),
+        used: amount(unit, input.used, 0),
+        unit,
         resetPeriod: RESET_PERIODS.includes(input.resetPeriod) ? input.resetPeriod : 'monthly',
         resetAt: text(input.resetAt, 40) ?? null,
         priority: int(input.priority, this.plansFor(provId).length + 1),
@@ -594,12 +640,12 @@ class Store {
       }
       existing.providerId = provId
     }
-    if (input.quota !== undefined) existing.quota = int(input.quota, existing.quota)
-    if (input.used !== undefined) existing.used = int(input.used, existing.used)
     if (typeof input.unit === 'string') {
       if (!UNITS.includes(input.unit)) throw new Error(`planSave: unknown unit ${JSON.stringify(input.unit)}`)
       existing.unit = input.unit
     }
+    if (input.quota !== undefined) existing.quota = amount(existing.unit, input.quota, existing.quota)
+    if (input.used !== undefined) existing.used = amount(existing.unit, input.used, existing.used)
     if (typeof input.resetPeriod === 'string') {
       if (!RESET_PERIODS.includes(input.resetPeriod)) {
         throw new Error(`planSave: unknown resetPeriod ${JSON.stringify(input.resetPeriod)}`)
@@ -811,7 +857,7 @@ function typertManifest() {
       method,
       invocation: { kind: 'direct' },
       parameters:
-        method === 'snapshot'
+        method === 'snapshot' || method === 'importDetected'
           ? []
           : [{ name: 'payload', wire: 'payload', source: 'json', codec: strictCodec() }],
       result: { mode: 'strict', typeSymbol: 'json', create: () => ({ parse: (value) => value }) },
@@ -1032,15 +1078,20 @@ function registerTools(ctx, store) {
       name: 'api_hub_profile_upsert',
       description:
         'Create or update one model profile (套餐): a main planning chain plus a subagent chain, both with ordered ' +
-        'fallbacks. Profiles show up in every conversation’s model picker under the “API 中枢 · 套餐” provider; ' +
+        'fallbacks. Updating an existing profile only changes the fields you supply; mainProvider/mainModel are ' +
+        'required when creating, and omit all sub fields to keep the current sub chain (pass reuseMainChain=true ' +
+        'to drop it). Profiles show up in every conversation’s model picker under the “API 中枢 · 套餐” provider; ' +
         'selecting one routes the main agent through main then mainFallbacks, and delegated subagents through sub ' +
         'then subFallbacks. Use api_hub_overview (detected.providers) for real route ids such as ecust or scnet.',
       parameters: {
         id: { type: 'string', description: 'Existing profile id; omit to create.' },
         name: { type: 'string', description: 'Display name, required when creating.' },
         description: { type: 'string', description: 'Optional note shown in the model picker and panel.' },
-        mainProvider: { type: 'string', required: true, description: 'LLM route id of the main model.' },
-        mainModel: { type: 'string', required: true, description: 'Main model id.' },
+        mainProvider: {
+          type: 'string',
+          description: 'LLM route id of the main model; required when creating, omit to keep the current one.',
+        },
+        mainModel: { type: 'string', description: 'Main model id; required when creating, omit to keep the current one.' },
         mainReasoningEffort: { type: 'string', description: 'Optional reasoning effort for the main model.' },
         mainFallbacks: {
           type: 'array',
@@ -1049,10 +1100,14 @@ function registerTools(ctx, store) {
         },
         subProvider: {
           type: 'string',
-          description: 'LLM route id for delegated subagents; omit both sub fields to reuse the main chain.',
+          description: 'LLM route id for delegated subagents; on update omit all sub fields to keep the current sub chain.',
         },
         subModel: { type: 'string', description: 'Subagent model id.' },
         subReasoningEffort: { type: 'string', description: 'Optional reasoning effort for the subagent model.' },
+        reuseMainChain: {
+          type: 'boolean',
+          description: 'Set true to drop the subagent chain and let subagents reuse the main chain.',
+        },
         subFallbacks: {
           type: 'array',
           items: { type: 'string' },
@@ -1070,33 +1125,41 @@ function registerTools(ctx, store) {
         try {
           const parseList = (value) =>
             (Array.isArray(value) ? value : []).map(parseRoutePair).filter((route) => route !== null)
-          const main = {
-            provider: args.mainProvider,
-            model: args.mainModel,
-            ...(args.mainReasoningEffort === undefined ? {} : { reasoningEffort: args.mainReasoningEffort }),
+          const payload = {}
+          if (args.id !== undefined) payload.id = args.id
+          if (args.name !== undefined) payload.name = args.name
+          if (args.description !== undefined) payload.description = args.description
+          const existing = args.id === undefined ? undefined : store.profile(String(args.id))
+          const mergeRoute = (base, provider, model, effort) => {
+            const next = {
+              provider: provider ?? base?.provider,
+              model: model ?? base?.model,
+            }
+            const nextEffort = effort ?? base?.reasoningEffort
+            if (nextEffort !== undefined) next.reasoningEffort = nextEffort
+            return next
           }
-          const hasSub = args.subProvider !== undefined && args.subModel !== undefined
-          const sub = hasSub
-            ? {
-                provider: args.subProvider,
-                model: args.subModel,
-                ...(args.subReasoningEffort === undefined ? {} : { reasoningEffort: args.subReasoningEffort }),
-              }
-            : undefined
-          return {
-            ok: true,
-            profile: store.upsertProfile({
-              id: args.id,
-              name: args.name,
-              description: args.description,
-              main,
-              mainFallbacks: parseList(args.mainFallbacks),
-              sub,
-              subFallbacks: parseList(args.subFallbacks),
-              subagentBias: args.subagentBias,
-              enabled: args.enabled,
-            }),
+          if (
+            args.mainProvider !== undefined ||
+            args.mainModel !== undefined ||
+            args.mainReasoningEffort !== undefined
+          ) {
+            payload.main = mergeRoute(existing?.main, args.mainProvider, args.mainModel, args.mainReasoningEffort)
           }
+          if (args.mainFallbacks !== undefined) payload.mainFallbacks = parseList(args.mainFallbacks)
+          if (args.reuseMainChain === true) {
+            payload.sub = null
+          } else if (
+            args.subProvider !== undefined ||
+            args.subModel !== undefined ||
+            args.subReasoningEffort !== undefined
+          ) {
+            payload.sub = mergeRoute(existing?.sub, args.subProvider, args.subModel, args.subReasoningEffort)
+          }
+          if (args.subFallbacks !== undefined) payload.subFallbacks = parseList(args.subFallbacks)
+          if (args.subagentBias !== undefined) payload.subagentBias = args.subagentBias
+          if (args.enabled !== undefined) payload.enabled = args.enabled
+          return { ok: true, profile: store.upsertProfile(payload) }
         } catch (error) {
           return failure(ctx, 'api_hub_profile_upsert', error)
         }
@@ -1107,7 +1170,9 @@ function registerTools(ctx, store) {
   ctx.tools.register(
     defineTool({
       name: 'api_hub_profile_remove',
-      description: 'Remove one model profile. Conversations already routed through it fall back to their own model.',
+      description:
+        'Remove one model profile. Conversations whose model selection still points at this profile are not switched ' +
+        'automatically and will fail on their next request until another model is picked.',
       parameters: {
         id: { type: 'string', required: true, description: 'Profile id to remove.' },
       },
@@ -1164,8 +1229,8 @@ function registerTools(ctx, store) {
         id: { type: 'string', description: 'Existing plan id; omit to create.' },
         name: { type: 'string', description: 'Plan display name, required when creating.' },
         providerId: { type: 'string', description: 'Owning provider id, required when creating.' },
-        quota: { type: 'integer', description: 'Total quota in the plan unit; 0 means unlimited.' },
-        used: { type: 'integer', description: 'Already consumed amount in the plan unit.' },
+        quota: { type: 'number', description: 'Total quota in the plan unit (decimals allowed for usd); 0 means unlimited.' },
+        used: { type: 'number', description: 'Already consumed amount in the plan unit (decimals allowed for usd).' },
         unit: { type: 'string', enum: UNIT_ENUM, description: 'tokens, usd, or requests.' },
         resetPeriod: {
           type: 'string',

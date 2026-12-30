@@ -125,6 +125,7 @@ window.__ModuleLoader__.load({
       biasHigh: '强烈建议委派',
       addFallback: '添加降级模型',
       modelId: '模型 id',
+      reasoningEffort: '推理强度',
     }
 
     const en = {
@@ -235,6 +236,7 @@ window.__ModuleLoader__.load({
       biasHigh: 'Strongly delegate',
       addFallback: 'Add fallback model',
       modelId: 'model id',
+      reasoningEffort: 'reasoning effort',
     }
 
     /* ------------------------------------------------------------------ *
@@ -264,7 +266,7 @@ window.__ModuleLoader__.load({
       method,
       invocation: { kind: 'direct' },
       parameters:
-        method === 'snapshot'
+        method === 'snapshot' || method === 'importDetected'
           ? []
           : [
               {
@@ -746,19 +748,22 @@ window.__ModuleLoader__.load({
         { value: 'high', label: t('biasHigh') },
       ]
       const disabled = busy || draft.name.trim() === '' || draft.main.provider === '' || draft.main.model.trim() === ''
-      const cleanRoutes = (routes) =>
-        routes
-          .map((route) => ({ provider: route.provider.trim(), model: route.model.trim() }))
-          .filter((route) => route.provider !== '' && route.model !== '')
+      const routeOf = (route) => {
+        const next = { provider: route.provider.trim(), model: route.model.trim() }
+        const effort = typeof route.reasoningEffort === 'string' ? route.reasoningEffort.trim() : ''
+        if (effort !== '') next.reasoningEffort = effort
+        return next
+      }
+      const cleanRoutes = (routes) => routes.map(routeOf).filter((route) => route.provider !== '' && route.model !== '')
 
       const submit = () =>
         onSave({
           id: draft.id,
           name: draft.name.trim(),
           description: draft.description.trim(),
-          main: { provider: draft.main.provider.trim(), model: draft.main.model.trim() },
+          main: routeOf(draft.main),
           mainFallbacks: cleanRoutes(draft.mainFallbacks),
-          sub: draft.reuseMain ? null : { provider: draft.sub.provider.trim(), model: draft.sub.model.trim() },
+          sub: draft.reuseMain ? null : routeOf(draft.sub),
           subFallbacks: draft.reuseMain ? [] : cleanRoutes(draft.subFallbacks),
           subagentBias: draft.subagentBias,
           enabled: draft.enabled,
@@ -784,6 +789,11 @@ window.__ModuleLoader__.load({
             { style: { ...rowStyle, flexWrap: 'nowrap' } },
             h(Select, { value: draft.main.provider, options: providerOptions, onChange: (event) => update({ main: { ...draft.main, provider: event.target.value } }) }),
             h(TextInput, { value: draft.main.model, placeholder: t('modelId'), onChange: (event) => update({ main: { ...draft.main, model: event.target.value } }) }),
+            h(TextInput, {
+              value: draft.main.reasoningEffort ?? '',
+              placeholder: t('reasoningEffort'),
+              onChange: (event) => update({ main: { ...draft.main, reasoningEffort: event.target.value } }),
+            }),
           ),
           h('div', { style: { ...mutedStyle, marginTop: 8 } }, t('fallbacksHint')),
           h(FallbackRows, { routes: draft.mainFallbacks, options: providerOptions, t, onChange: (routes) => update({ mainFallbacks: routes }) }),
@@ -804,6 +814,11 @@ window.__ModuleLoader__.load({
                   { style: { ...rowStyle, flexWrap: 'nowrap' } },
                   h(Select, { value: draft.sub.provider, options: providerOptions, onChange: (event) => update({ sub: { ...draft.sub, provider: event.target.value } }) }),
                   h(TextInput, { value: draft.sub.model, placeholder: t('modelId'), onChange: (event) => update({ sub: { ...draft.sub, model: event.target.value } }) }),
+                  h(TextInput, {
+                    value: draft.sub.reasoningEffort ?? '',
+                    placeholder: t('reasoningEffort'),
+                    onChange: (event) => update({ sub: { ...draft.sub, reasoningEffort: event.target.value } }),
+                  }),
                 ),
                 h('div', { style: mutedStyle }, t('fallbacksHint')),
                 h(FallbackRows, { routes: draft.subFallbacks, options: providerOptions, t, onChange: (routes) => update({ subFallbacks: routes }) }),
@@ -862,7 +877,7 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (snap !== null) setNote(snap.settings?.note ?? '')
-      }, [snap?.settings?.updatedAt])
+      }, [snap?.settings?.note])
 
       const run = useCallback(
         async (task) => {

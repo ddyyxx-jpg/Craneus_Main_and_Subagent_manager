@@ -28,6 +28,7 @@ client = client.replace("    const PKG = 'dsh-api-hub'", "    const PKG = 'dsh-a
 (dst / 'client.js').write_text(client)
 host = (dst / 'index.js').read_text()
 host = host.replace("const PKG = 'dsh-api-hub'", "const PKG = 'dsh-api-hub-live'")
+host = host.replace("export const name = 'api-hub'", "export const name = 'api-hub-live'")
 (dst / 'index.js').write_text(host)
 patch = (dst / 'cordis.patch.yml').read_text()
 patch = patch.replace('    - id: api-hub\n', '    - id: api-hub-live\n').replace("name: 'dsh-api-hub'", "name: 'dsh-api-hub-live'")
