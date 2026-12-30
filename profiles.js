@@ -230,6 +230,7 @@ export class ProfileRouterAdapter extends LlmAdapter {
     }
     const isSub = String(model).endsWith(SUB_SUFFIX) && this.store.profile(model) === undefined
     return {
+      ...target,
       provider,
       id: model,
       name: isSub ? `${profile.name}（子 agent）` : profile.name,
@@ -340,6 +341,11 @@ export class ProfileRouterAdapter extends LlmAdapter {
         lastError = finished.reason.failure ?? lastError
         if (DEBUG) console.log('[api-hub-fail]', candidate.provider + '/' + candidate.model, String((lastError && lastError.message) || lastError).slice(0, 300))
         continue
+      }
+      if (failed) {
+        // A failed attempt must not inflate the token meter.
+        yield finished
+        return
       }
       for (const chunk of buffered) yield chunk
       if (finished !== null) {

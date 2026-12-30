@@ -6,10 +6,13 @@ Token 套餐额度与使用优先级。既能在网页里手动管理，也能�
 
 - 左侧栏图标 + 中央面板（Slot：`sidebar.panellist` / `main`）
 - 宿主服务 `apiHub`：状态持久化、RPC（手写 typert 描述，无生成器）
-- 11 个 AI 工具：`api_hub_overview`、`api_hub_provider_upsert`、
-  `api_hub_provider_remove`、`api_hub_priority_set`、`api_hub_plan_upsert`、
+- 14 个 AI 工具：`api_hub_overview`、`api_hub_provider_upsert`、
+  `api_hub_provider_remove`、`api_hub_priority_set`、`api_hub_profile_upsert`、
+  `api_hub_profile_remove`、`api_hub_list_models`、`api_hub_plan_upsert`、
   `api_hub_plan_remove`、`api_hub_usage_record`、`api_hub_usage_reset`、
   `api_hub_policy_set`、`api_hub_import_detected`、`api_hub_select_default`
+- 模型套餐：每个套餐定义主模型链与子 agent 模型链（均支持顺序降级），
+  注册为虚拟 LLM 路由 `apihub`，可直接在对话的模型选择器中选用
 - 自动检测：读取正在运行的 LLM 运行时（`llm.listProviders()` /
   `llm.listConfigurableProviders()`）与默认模型（`agentDefaultModel`），一键导入为服务商
 
@@ -145,11 +148,12 @@ records: {}
 
 | 文件 | 作用 |
 | --- | --- |
-| `index.js` | 宿主插件：`Store`、`apiHub` 服务 + 手写 typert manifest、11 个工具 |
+| `index.js` | 宿主插件：`Store`、`apiHub` 服务 + 手写 typert manifest、14 个工具 |
 | `client.js` | Web 客户端：侧栏入口、面板、RPC 调用、zh/en 字典 |
+| `profiles.js` | 模型套餐：规范化、链路解析与 `ProfileRouterAdapter` 失败切换路由 |
 | `cordis.patch.yml` | bundle 插入行（`api-hub`） |
 | `locale/en.json` `locale/zh.json` | 插件卡片标题/描述 |
 | `icon.svg` | 侧栏/插件卡片图标 |
 | `scripts/sync-live.sh` | 本机别名安装的同步脚本 |
 
-版本：0.1.5
+版本：0.2.5
