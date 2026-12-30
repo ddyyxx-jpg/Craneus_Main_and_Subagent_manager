@@ -1,12 +1,12 @@
 {
   "format": 1,
   "title": {
-    "en": "ddyyxx DSH plugins",
-    "zh": "ddyyxx 的 DSH 插件"
+    "en": "Craneus DSH plugins",
+    "zh": "Craneus 的 DSH 插件"
   },
   "description": {
-    "en": "Personal DeepSeek Harness plugins published by ddyyxx-jpg. Third-party content — review before installing.",
-    "zh": "ddyyxx-jpg 发布的个人 DeepSeek Harness 插件。第三方内容，安装前请自行确认。"
+    "en": "Personal DeepSeek Harness plugins published by Craneus. Third-party content — review before installing.",
+    "zh": "Craneus 发布的个人 DeepSeek Harness 插件。第三方内容，安装前请自行确认。"
   },
   "metadata": {
     "categories": {
@@ -35,7 +35,7 @@
         "en": "Sidebar panel plus AI tools to manage every connected model API and token plan, and to define model profiles (main + subagent chains with fallbacks) that appear directly in the conversation model picker.",
         "zh": "左侧栏面板 + AI 工具，统一管理已接入的模型 API 与 token 套餐；可定义「模型套餐」（主模型 + 子 agent 模型及降级链），并直接出现在每个对话的模型选择器里。"
       },
-      "author": "ddyyxx-jpg",
+      "author": "Craneus",
       "homepage": "https://github.com/ddyyxx-jpg/Craneus_Main_and_Subagent_manager#readme",
       "icon": "../icon.svg",
       "repository": {
@@ -53,6 +53,18 @@
         ]
       },
       "versions": [
+        {
+          "version": "0.2.7",
+          "publishTimestamp": 1798648851,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/ddyyxx-jpg/Craneus_Main_and_Subagent_manager",
+            "commit": "38c9c47c7dc2b02014f7181b41a5a2ed48a09243"
+          },
+          "engines": {
+            "dsh": "^0.2.2-rc.5"
+          }
+        },
         {
           "version": "0.2.6",
           "publishTimestamp": 1798624928,
