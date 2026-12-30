@@ -89,12 +89,15 @@ window.__ModuleLoader__.load({
       model: '模型',
       plan: '套餐',
       autoPlan: '自动（第一个可用）',
+      recordWithoutPlan: '仅记录用量（没有可用套餐）',
       setDefault: '设为默认模型',
       selectDefaultTitle: '设置默认模型',
       reason: '原因',
       reasonNoPlan: '优先级最高且已启用的服务商（尚未建立额度计划）',
       reasonPlanRemaining: '优先级最高的服务商，其生效计划仍有余量',
-      reasonAllExhausted: '所有计划额度都已用尽，退回优先级最高的服务商',
+      reasonUnlimitedPlan: '优先级最高的可用服务商，其生效计划不限量',
+      noEnabledProviders: '没有已启用的服务商。',
+      noAvailablePlans: '已启用服务商的额度计划均已用尽或停用。',
       warnPlanExhausted: '额度已用尽',
       warnPlanNearLimit: '额度接近用尽',
       warnProviderWithoutPlan: '尚未建立额度计划',
@@ -200,12 +203,15 @@ window.__ModuleLoader__.load({
       model: 'Model',
       plan: 'Plan',
       autoPlan: 'Auto (first available)',
+      recordWithoutPlan: 'Log usage only (no available plan)',
       setDefault: 'Set as default model',
       selectDefaultTitle: 'Set the default model',
       reason: 'Reason',
       reasonNoPlan: 'highest-priority enabled provider (no quota plan yet)',
       reasonPlanRemaining: 'highest-priority provider with quota left on its active plan',
-      reasonAllExhausted: 'every plan is exhausted; falling back to the highest-priority provider',
+      reasonUnlimitedPlan: 'highest-priority eligible provider with an active unlimited plan',
+      noEnabledProviders: 'No providers are enabled.',
+      noAvailablePlans: 'The enabled providers’ quota plans are exhausted or disabled.',
       warnPlanExhausted: 'quota exhausted',
       warnPlanNearLimit: 'quota near the limit',
       warnProviderWithoutPlan: 'no quota plan yet',
@@ -339,15 +345,11 @@ window.__ModuleLoader__.load({
     }
 
     function recommendationReason(t, recommendation) {
-      const key =
-        recommendation.reasonCode === 'no_plan'
-          ? 'reasonNoPlan'
-          : recommendation.reasonCode === 'plan_has_remaining'
-            ? 'reasonPlanRemaining'
-            : recommendation.reasonCode === 'all_exhausted'
-              ? 'reasonAllExhausted'
-              : undefined
-      return key === undefined ? recommendation.reason : t(key)
+      if (recommendation.reasonCode === 'no_plan') return t('reasonNoPlan')
+      if (recommendation.reasonCode === 'plan_has_remaining') {
+        return t(recommendation.remaining === null ? 'reasonUnlimitedPlan' : 'reasonPlanRemaining')
+      }
+      return recommendation.reason
     }
 
     const primaryButtonStyle = {
@@ -534,8 +536,12 @@ window.__ModuleLoader__.load({
       const providers = snap?.providers ?? []
       const planOptions = useMemo(() => {
         const providerId = draft.providerId
-        const plans = (snap?.plans ?? []).filter((plan) => providerId === undefined || plan.providerId === providerId)
-        return [{ value: '', label: t('autoPlan') }, ...plans.map((plan) => ({ value: plan.id, label: `${plan.name} · ${plan.providerId}` }))]
+        const plans = (snap?.plans ?? []).filter((plan) => plan.providerId === providerId)
+        const activePlanId = snap?.providers?.find((provider) => provider.id === providerId)?.activePlanId
+        return [
+          { value: '', label: t(activePlanId == null ? 'recordWithoutPlan' : 'autoPlan') },
+          ...plans.map((plan) => ({ value: plan.id, label: `${plan.name} · ${plan.providerId}` })),
+        ]
       }, [snap, draft.providerId, t])
 
       const providerOptions = providers.map((provider) => ({ value: provider.id, label: `${provider.name} (${provider.id})` }))
@@ -1065,39 +1071,45 @@ window.__ModuleLoader__.load({
             )
 
       const recommendationCard =
-        recommendation === null
+        snap === null
           ? null
           : h(
               Section,
               { title: t('recommendation'), rows: false },
-              h(
-                'div',
-                { style: { ...rowStyle, justifyContent: 'space-between' } },
-                h(
-                  'div',
-                  null,
-                  h(
+              recommendation === null
+                ? h(
                     'div',
-                    { style: { fontSize: 15, fontWeight: 600 } },
-                    recommendation.planName === null
-                      ? recommendation.providerName
-                      : `${recommendation.providerName} · ${recommendation.planName}`,
+                    { style: mutedStyle },
+                    t(providers.some((provider) => provider.enabled) ? 'noAvailablePlans' : 'noEnabledProviders'),
+                  )
+                : h(
+                    'div',
+                    { style: { ...rowStyle, justifyContent: 'space-between' } },
+                    h(
+                      'div',
+                      null,
+                      h(
+                        'div',
+                        { style: { fontSize: 15, fontWeight: 600 } },
+                        recommendation.planName === null
+                          ? recommendation.providerName
+                          : `${recommendation.providerName} · ${recommendation.planName}`,
+                      ),
+                      h('div', { style: mutedStyle }, recommendationReason(t, recommendation)),
+                    ),
+                    h(
+                      'div',
+                      { style: { ...rowStyle, gap: 8 } },
+                      recommendation.remaining !== null
+                        ? h('span', { style: chipStyle }, `${t('remaining')}: ${formatNumber(recommendation.remaining)}`)
+                        : null,
+                      h(
+                        'button',
+                        { style: buttonStyle, onClick: () => setEditor({ kind: 'default', title: t('selectDefaultTitle'), draft: { provider: recommendation.providerId, model: '' } }) },
+                        t('setDefault'),
+                      ),
+                    ),
                   ),
-                  h('div', { style: mutedStyle }, recommendationReason(t, recommendation)),
-                ),
-                h(
-                  'div',
-                  { style: { ...rowStyle, gap: 8 } },
-                  recommendation.remaining !== null
-                    ? h('span', { style: chipStyle }, `${t('remaining')}: ${formatNumber(recommendation.remaining)}`)
-                    : null,
-                  h(
-                    'button',
-                    { style: buttonStyle, onClick: () => setEditor({ kind: 'default', title: t('selectDefaultTitle'), draft: { provider: recommendation.providerId, model: '' } }) },
-                    t('setDefault'),
-                  ),
-                ),
-              ),
             )
 
       const detectedCard = h(

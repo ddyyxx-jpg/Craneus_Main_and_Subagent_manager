@@ -1,6 +1,6 @@
 # dsh-api-hub — API 中枢
 
-给 DSH Harness 增加一个左侧栏入口「API 中枢」：集中管理所有已接入的 API 服务商、
+在 DeepSeek Harness（DSH）里给主 Agent 和子 Agent 分别选模型、设置备用顺序。左侧栏的「API 中枢」可集中管理已接入的 API 服务商、
 Token 套餐额度与使用优先级。既能在网页里手动管理，也能让 AI 通过工具自动管理
 （查询、导入、排序、记录用量、重置额度、切换默认模型）。
 
@@ -15,6 +15,13 @@ Token 套餐额度与使用优先级。既能在网页里手动管理，也能�
   注册为虚拟 LLM 路由 `apihub`，可直接在对话的模型选择器中选用
 - 自动检测：读取正在运行的 LLM 运行时（`llm.listProviders()` /
   `llm.listConfigurableProviders()`）与默认模型（`agentDefaultModel`），一键导入为服务商
+
+## 使用边界
+
+- 插件在自己的 DSH 环境中运行。模型请求使用你配置的服务商，无需公共中转服务器。跨服务商降级时，备用服务商也会收到请求内容，请只选择可信的服务商。
+- 用量由面板或 AI 工具记账，可能与服务商账单有差异。没有可推荐的套餐时不再推荐已耗尽的服务商。记账不会拦截模型请求，费用上限请在服务商侧设置。
+- 凭据交给 DSH 管理。credentialRef 只填凭据名称，避免把密钥写进备注、日志或截图。
+- 停用模型套餐后，已有会话再次请求该套餐会失败，请切换到启用的套餐。已输出正文、推理或工具调用后发生错误时，不自动重发。
 
 ## 数据与界面
 
@@ -52,6 +59,8 @@ Token 套餐额度与使用优先级。既能在网页里手动管理，也能�
 
 ## 安装
 
+本地构建和市场索引可能处于不同版本。要验证当前源码，请使用下方本地打包方式。市场安装以索引中的版本和固定提交为准。
+
 本插件是标准 DSH 组合包（无第三方依赖，`@deepseek-ai/*` 由 DSH 安装目录解析）。仓库自带
 标准格式 1 的插件索引 `market/index.json`，可直接作为自定义索引源安装：
 
@@ -70,11 +79,11 @@ Token 套餐额度与使用优先级。既能在网页里手动管理，也能�
 dsh plugin --profile web add -w "github:ddyyxx-jpg/Craneus_Main_and_Subagent_manager#<commit>"
 ```
 
-或者先用 `pnpm pack` 打包再安装本地 tarball：
+或者先用 `npm pack` 打包再安装本地 tarball：
 
 ```bash
-pnpm pack
-dsh plugin --profile web add -w ./dsh-api-hub-0.2.6.tgz
+npm pack
+dsh plugin --profile web add -w ./dsh-api-hub-0.2.7.tgz
 ```
 
 `package.json` 使用标准 DSH 包字段：`dsh.manifestVersion: 1`、`engines.dsh`
@@ -146,6 +155,10 @@ records: {}
 - 第三方 token plan 常限制模型 id 后缀（如超算只认 `-Event`），以
   `GET {baseURL}/models` 的实际返回为准。
 
+## 开发检查
+
+使用 Node.js 24.18 或更高版本运行 npm run check，检查语法、离线路由与记账测试和打包清单。测试使用模拟服务，不会调用付费模型。
+
 ## 手工测试路径
 
 1. 打开 `http://127.0.0.1:3080`，点击左侧栏「API 中枢」。
@@ -167,4 +180,8 @@ records: {}
 | `icon.svg` | 侧栏/插件卡片图标 |
 | `scripts/sync-live.sh` | 本机别名安装的同步脚本 |
 
-版本：0.2.6
+## Contributors
+
+- [Craneus](https://github.com/ddyyxx-jpg) · 插件开发与维护
+
+版本：0.2.7
